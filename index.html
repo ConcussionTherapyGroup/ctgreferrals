@@ -601,60 +601,97 @@ function validateStep(container) {
 }
 
 nextBtn1.addEventListener('click', () => {
-  if (isPatientTooYoung()) {
-    openDobAgeModal();
-    return;
-  }
-  if (validateStep(step1)) setActiveStep(2);
+  if (!validateStep(step1)) return;
+  if (!validateDobEligibility(true)) return;
+  setActiveStep(2);
 });
 
-/* ── Patient age validation (Date of Birth) ── */
+/* ── Patient DOB and age eligibility validation ── */
 const dateOfBirthInput = document.getElementById('date_of_birth');
 const dobAgeModal = document.getElementById('dobAgeModal');
 const dobAgeModalOkBtn = document.getElementById('dobAgeModalOkBtn');
+const dobAgeModalTitle = document.getElementById('dobAgeModalTitle');
+const dobAgeModalMessage = document.getElementById('dobAgeModalMessage');
 
-function getEasternTimeToday() {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/New_York',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit'
-  }).formatToParts(new Date());
-  const map = {};
-  parts.forEach(p => { map[p.type] = p.value; });
-  return new Date(parseInt(map.year, 10), parseInt(map.month, 10) - 1, parseInt(map.day, 10));
-}
-
-function calculateAge(birthDateStr) {
-  if (!birthDateStr) return null;
-  const parts = birthDateStr.split('-');
-  if (parts.length !== 3) return null;
-  const year = parseInt(parts[0], 10);
-  const month = parseInt(parts[1], 10) - 1;
-  const day = parseInt(parts[2], 10);
-  const birthDate = new Date(year, month, day);
-  if (isNaN(birthDate.getTime())) return null;
-  const today = getEasternTimeToday();
-  let age = today.getFullYear() - birthDate.getFullYear();
-  const monthDiff = today.getMonth() - birthDate.getMonth();
-  if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < birthDate.getDate())) {
-    age--;
+const DOB_MESSAGES = {
+  tooYoung: {
+    title: 'Referral Cannot Proceed',
+    message: 'We do not accept patients aged 12 years and younger. Please refer them to a pediatric facility.'
+  },
+  tooOld: {
+    title: 'Invalid Date of Birth',
+    message: "The patient's age does not meet the referral eligibility requirements. Please check and correct the date of birth before submitting."
+  },
+  future: {
+    title: 'Invalid Date of Birth',
+    message: 'The date of birth cannot be in the future. Please enter a valid date of birth before proceeding.'
+  },
+  invalid: {
+    title: 'Invalid Date of Birth',
+    message: 'The date entered is invalid. Please verify the date of birth and enter a valid date before proceeding.'
   }
-  return age;
+};
+
+function getEasternTodayParts() {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit'
+  }).formatToParts(new Date());
+  const values = {};
+  parts.forEach(part => { values[part.type] = part.value; });
+  return { year: Number(values.year), month: Number(values.month), day: Number(values.day) };
 }
 
-function isPatientTooYoung() {
-  const age = calculateAge(dateOfBirthInput.value);
-  return age !== null && age <= 12;
+function parseDob(birthDateStr) {
+  if (!birthDateStr || !/^\d{4}-\d{2}-\d{2}$/.test(birthDateStr)) return null;
+  const [year, month, day] = birthDateStr.split('-').map(Number);
+  const date = new Date(0);
+  date.setUTCHours(0, 0, 0, 0);
+  date.setUTCFullYear(year, month - 1, day);
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
+  return { year, month, day, iso: birthDateStr };
+}
+
+function getDobValidationResult() {
+  const dob = parseDob(dateOfBirthInput.value);
+  if (!dob) return dateOfBirthInput.value ? 'invalid' : 'missing';
+
+  const today = getEasternTodayParts();
+  const todayIso = `${today.year}-${String(today.month).padStart(2, '0')}-${String(today.day).padStart(2, '0')}`;
+  if (dob.iso > todayIso) return 'future';
+
+  let age = today.year - dob.year;
+  if (today.month < dob.month || (today.month === dob.month && today.day < dob.day)) age--;
+  if (age <= 12) return 'tooYoung';
+  if (age >= 100) return 'tooOld';
+  return 'valid';
+}
+
+function showDobValidationModal(type) {
+  const content = DOB_MESSAGES[type];
+  dobAgeModalTitle.textContent = content.title;
+  dobAgeModalMessage.textContent = content.message;
+  dobAgeModal.classList.add('active');
+}
+
+function validateDobEligibility(showMessage) {
+  const result = getDobValidationResult();
+  dateOfBirthInput.classList.toggle('input-error', !['valid', 'missing'].includes(result));
+  if (result === 'missing') {
+    dateOfBirthInput.reportValidity();
+    return false;
+  }
+  if (result !== 'valid') {
+    if (showMessage) showDobValidationModal(result);
+    return false;
+  }
+  return true;
 }
 
 function updateDobValidation() {
-  dateOfBirthInput.classList.toggle('input-error', isPatientTooYoung());
+  const result = getDobValidationResult();
+  dateOfBirthInput.classList.toggle('input-error', !['valid', 'missing'].includes(result));
 }
 
-function openDobAgeModal() {
-  dobAgeModal.classList.add('active');
-}
 function closeDobAgeModal() {
   dobAgeModal.classList.remove('active');
 }
@@ -755,6 +792,12 @@ async function sendToSheet(payload) {
 
 referralForm.addEventListener('submit', async function(e) {
   e.preventDefault();
+
+  if (!validateDobEligibility(true)) {
+    isSubmittingReferral = false;
+    nextBtn2.disabled = false;
+    return;
+  }
 
   if (!validateStep(step2)) {
     // Validation failed — re-enable the button so the user can fix fields and retry.
